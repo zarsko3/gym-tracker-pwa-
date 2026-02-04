@@ -78,9 +78,12 @@ export const syncQueue = async (userId: string): Promise<{ success: number; fail
         date: workout.date,
         workoutType: workout.workoutType,
         templateId: workout.templateId,
+        completed: true,
+        completedAt: new Date().toISOString(),
+        syncedFromOffline: true,
         exercises: workout.exercises
       });
-      
+
       success++;
       console.log(`Synced workout: ${workout.id}`);
     } catch (error) {

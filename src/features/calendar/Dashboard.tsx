@@ -73,23 +73,8 @@ const Dashboard: React.FC = () => {
     return () => unsubscribe();
   }, [user]);
 
-  // Function to update workout data (called when workout is logged)
-  const updateWorkoutData = (date: string, type: WorkoutType, completed: boolean) => {
-    setWorkoutData(prevData => {
-      const existingIndex = prevData.findIndex(workout => workout.date === date);
-      const newWorkout = { date, type, completed };
-      
-      if (existingIndex >= 0) {
-        // Update existing workout
-        const updatedData = [...prevData];
-        updatedData[existingIndex] = newWorkout;
-        return updatedData;
-      } else {
-        // Add new workout
-        return [...prevData, newWorkout];
-      }
-    });
-  };
+  // Computed: only show completed workouts to prevent ghost entries
+  const completedWorkouts = workoutData.filter(w => w.completed);
 
   // Function to delete a workout
   const deleteWorkout = async (date: string) => {
@@ -193,10 +178,10 @@ const Dashboard: React.FC = () => {
   const axisLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const chartValues = [120, 190, 240, 300, 505, 280, 260];
 
-  // Helper function to get workout data for a specific date
+  // Helper function to get workout data for a specific date (only completed)
   const getWorkoutForDate = (date: Date): WorkoutData | null => {
     const dateStr = date.toISOString().split('T')[0];
-    return workoutData.find(workout => workout.date === dateStr) || null;
+    return completedWorkouts.find(workout => workout.date === dateStr) || null;
   };
 
   // Create calendar days centered around the current day (14 days total - 2 rows of 7)
@@ -244,36 +229,36 @@ const Dashboard: React.FC = () => {
   const activeValueLabel = `505 KG`; // Hardcoded to match Figma
 
   const getDayClasses = (day: CalendarDay) => {
-    const baseTransition = 'transition-all duration-200 hover:scale-103 focus:outline-none focus:ring-2 focus:ring-white/30 focus:ring-offset-2 focus:ring-offset-[#1F1934]';
-    
+    const baseTransition = 'transition-all duration-200 hover:scale-105 focus:outline-none focus:ring-2 focus:ring-white/30 focus:ring-offset-2 focus:ring-offset-[#1F1934]';
+
     // Today - thicker ring + subtle glow (only show if completed)
     if (day.isToday) {
       if (day.isCompleted) {
-        // Today with completed workout: soft gradient with elegant glow
-        return `border-0 bg-gradient-to-br from-[#E8D5FF] to-[#D4C5F9] text-[#2B2440] font-extrabold shadow-[0_0_20px_rgba(232,213,255,0.25),0_4px_16px_rgba(0,0,0,0.15)] cursor-pointer ${baseTransition}`;
+        // Today with completed workout: vibrant gradient with glow
+        return `border-0 bg-gradient-to-br from-[#E8D5FF] to-[#D4C5F9] text-[#2B2440] font-extrabold shadow-[0_0_24px_rgba(232,213,255,0.35),0_4px_16px_rgba(0,0,0,0.2)] cursor-pointer ${baseTransition}`;
       } else {
-        // Today without completion: soft ring with subtle background
-        return `border-[2px] border-[#C5B3E6] bg-[#C5B3E6]/10 text-[#E8D5FF] font-extrabold shadow-[0_0_16px_rgba(197,179,230,0.2)] cursor-pointer ${baseTransition}`;
+        // Today without completion: prominent ring
+        return `border-[2.5px] border-[#D4C5F9] bg-[#D4C5F9]/15 text-white font-extrabold shadow-[0_0_20px_rgba(212,197,249,0.3)] cursor-pointer ${baseTransition}`;
       }
     }
-    
+
     // Past/future days: only show if completed
     if (day.isCompleted) {
-      return `border-0 bg-white/15 text-white/90 font-semibold shadow-[0_4px_12px_rgba(255,255,255,0.08)] backdrop-blur-sm cursor-pointer ${baseTransition}`;
+      return `border-0 bg-white/20 text-white font-bold shadow-[0_4px_12px_rgba(255,255,255,0.1)] backdrop-blur-sm cursor-pointer ${baseTransition}`;
     }
-    
-    // Empty circle for all non-completed days
-    return `border border-white/15 bg-transparent text-white/60 hover:border-white/30 hover:bg-white/5 hover:text-white/80 cursor-pointer ${baseTransition}`;
+
+    // Empty circle for all non-completed days - improved contrast
+    return `border-[1.5px] border-white/25 bg-transparent text-white/70 hover:border-white/40 hover:bg-white/8 hover:text-white cursor-pointer ${baseTransition}`;
   };
 
   return (
     <ScreenLayout contentClassName="bg-gradient-to-br from-[#2B2440] via-[#1F1934] to-[#100B1F]">
       <div className="flex-1 overflow-y-auto px-6 py-6">
       <header className="pt-4">
-        <h1 className="text-[28px] font-bold leading-tight">
+        <h1 className="text-[32px] font-extrabold leading-tight tracking-[-0.5px]">
           {greeting}
         </h1>
-        <p className="mt-1 text-[16px] text-white/80 font-normal">
+        <p className="mt-1.5 text-[17px] text-white/90 font-medium">
           {dateStr}
         </p>
       </header>
@@ -281,9 +266,9 @@ const Dashboard: React.FC = () => {
       <section className="mt-8">
         <div className="flex justify-between gap-2 mb-4">
           {weekDays.map((day, index) => (
-            <div 
-              key={day + index} 
-              className="w-11 text-center text-[13px] font-medium uppercase text-white/60"
+            <div
+              key={day + index}
+              className="w-11 text-center text-[14px] font-semibold uppercase text-white/80"
             >
               {day}
             </div>
@@ -296,7 +281,7 @@ const Dashboard: React.FC = () => {
             <button
               key={`day-${day.value}-${day.date.getMonth()}-${day.date.getDate()}`}
               type="button"
-              className={`flex h-11 w-11 items-center justify-center rounded-full border text-[14px] font-bold transition-all duration-150 ${getDayClasses(day)}`}
+              className={`flex h-12 w-12 items-center justify-center rounded-full border text-[15px] font-bold transition-all duration-150 ${getDayClasses(day)}`}
               onClick={() => {
                 setActiveDayValue(day.value);
                 handleDayClick(day);
@@ -313,7 +298,7 @@ const Dashboard: React.FC = () => {
             <button
               key={`day-${day.value}-${day.date.getMonth()}-${day.date.getDate()}`}
               type="button"
-              className={`flex h-11 w-11 items-center justify-center rounded-full border text-[14px] font-bold transition-all duration-150 ${getDayClasses(day)}`}
+              className={`flex h-12 w-12 items-center justify-center rounded-full border text-[15px] font-bold transition-all duration-150 ${getDayClasses(day)}`}
               onClick={() => {
                 setActiveDayValue(day.value);
                 handleDayClick(day);
@@ -334,15 +319,15 @@ const Dashboard: React.FC = () => {
           
           if (hasWorkout) {
             return (
-              <div className="mb-6 rounded-2xl bg-white/8 ring-1 ring-white/10 p-4 backdrop-blur">
+              <div className="mb-6 rounded-2xl bg-white/10 ring-1 ring-white/15 p-5 backdrop-blur shadow-lg">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-[#E8D5FF]/15 flex items-center justify-center">
-                      <CalendarIcon className="w-5 h-5 text-[#E8D5FF]" />
+                    <div className="w-12 h-12 rounded-xl bg-[#E8D5FF]/20 flex items-center justify-center">
+                      <CalendarIcon className="w-6 h-6 text-[#E8D5FF]" />
                     </div>
                     <div>
-                      <p className="text-white font-semibold capitalize">{workout.type} Workout</p>
-                      <p className="text-white/60 text-sm">
+                      <p className="text-white font-bold text-[17px] capitalize">{workout.type} Workout</p>
+                      <p className="text-white/70 text-[14px] font-medium">
                         {selectedDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
                       </p>
                     </div>
@@ -359,14 +344,14 @@ const Dashboard: React.FC = () => {
             );
           } else {
             return (
-              <div className="mb-6 rounded-2xl bg-white/5 ring-1 ring-white/10 p-6 backdrop-blur text-center">
-                <div className="w-12 h-12 rounded-full bg-white/10 flex items-center justify-center mx-auto mb-3">
-                  <CalendarIcon className="w-6 h-6 text-white/40" />
+              <div className="mb-6 rounded-2xl bg-white/8 ring-1 ring-white/15 p-6 backdrop-blur text-center shadow-lg">
+                <div className="w-14 h-14 rounded-full bg-white/12 flex items-center justify-center mx-auto mb-3">
+                  <CalendarIcon className="w-7 h-7 text-white/50" />
                 </div>
-                <p className="text-white/70 text-sm mb-3">No workout scheduled</p>
+                <p className="text-white/80 text-[15px] font-medium mb-3">No workout scheduled</p>
                 <button
                   onClick={() => setPopupOpen(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-[#E8D5FF] to-[#D4C5F9] text-[#2B2440] font-semibold hover:shadow-lg transition-all"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#E8D5FF] to-[#D4C5F9] text-[#2B2440] font-bold text-[15px] hover:shadow-lg transition-all"
                 >
                   <Plus className="w-4 h-4" />
                   Add Workout

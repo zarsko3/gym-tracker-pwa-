@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { ChevronLeft, Plus, Minus, Play, Pause, CheckCircle } from 'lucide-react';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { getExercisesForWorkout, type ExerciseData } from '../../services/templates';
+import { ChevronLeft, Plus, Minus, Play, Pause, CheckCircle, Clock, Search, X, Camera } from 'lucide-react';
+import { doc, setDoc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { getExercisesForWorkout, type ExerciseData, PPL_EXERCISES } from '../../services/templates';
 import ScreenLayout from '../../components/ScreenLayout';
 import { db } from '../../services/firebase';
 import { useAuth } from '../../context/AuthContext';
@@ -120,6 +120,9 @@ const figmaStyles = `
 
 type WorkoutType = 'Push' | 'Pull' | 'Legs';
 
+// Inactivity auto-end timeout: 60 minutes in milliseconds
+const AUTO_END_TIMEOUT_MS = 60 * 60 * 1000;
+
 interface Set {
   id: string;
   reps: number;
@@ -132,6 +135,7 @@ interface Exercise {
   name: string;
   sets: Set[];
   exerciseData: ExerciseData;
+  isAdHoc?: boolean;
 }
 
 const WorkoutScreen: React.FC = () => {
@@ -142,50 +146,80 @@ const WorkoutScreen: React.FC = () => {
 
   const workoutTypeParam = searchParams.get('type') || 'Push';
   const workoutType = (workoutTypeParam.charAt(0).toUpperCase() + workoutTypeParam.slice(1).toLowerCase()) as WorkoutType;
-  
+
   // Timer state
   const REST_PERIOD = 90; // 90 second rest timer
   const [timer, setTimer] = useState(REST_PERIOD);
   const [isTimerActive, setIsTimerActive] = useState(true);
   const timerRef = useRef<number | null>(null);
-  
+
+  // Ghost workout prevention: track saving state and completion
+  const [isSaving, setIsSaving] = useState(false);
+  const workoutFinishedRef = useRef(false);
+
   // Exercise data - initialize with PPL data
   const [exercises, setExercises] = useState<Exercise[]>([]);
-  
+
   // Current exercise state
   const [currentExerciseId, setCurrentExerciseId] = useState('1');
   const currentExercise = exercises.find(ex => ex.id === currentExerciseId) || exercises[0];
-  
+
   // Loading state
   const [isLoading, setIsLoading] = useState(true);
 
+  // Auto-end workout: track last user interaction
+  const lastInteractionRef = useRef<number>(Date.now());
+  const autoEndTimerRef = useRef<number | null>(null);
+  const [autoEndWarning, setAutoEndWarning] = useState(false);
+
+  // Add exercise modal state
+  const [showAddExercise, setShowAddExercise] = useState(false);
+  const [exerciseSearchQuery, setExerciseSearchQuery] = useState('');
+  const [showSaveToTemplatePrompt, setShowSaveToTemplatePrompt] = useState<string | null>(null);
+
+  // Equipment photo state
+  const [exercisePhotos, setExercisePhotos] = useState<Record<string, string>>({});
+  const [showPhotoModal, setShowPhotoModal] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Record user interaction for auto-end logic
+  const recordInteraction = useCallback(() => {
+    lastInteractionRef.current = Date.now();
+    setAutoEndWarning(false);
+  }, []);
+
   // Initialize exercises with PPL data
   useEffect(() => {
-    console.log('Initializing exercises for workout type:', workoutType);
     const pplExercises = getExercisesForWorkout(workoutType);
-    console.log('PPL exercises found:', pplExercises);
-    
+
     if (pplExercises.length === 0) {
       console.error('No exercises found for workout type:', workoutType);
       setIsLoading(false);
       return;
     }
-    
+
     const initializedExercises: Exercise[] = pplExercises.map((exerciseData, index) => ({
       id: (index + 1).toString(),
       name: exerciseData.name,
       exerciseData,
       sets: [{
         id: `${index + 1}-1`,
-        reps: parseInt(exerciseData.reps.split('-')[0]), // Use minimum reps from range
+        reps: parseInt(exerciseData.reps.split('-')[0]),
         weight: exerciseData.weight.min,
         completed: false
       }]
     }));
-    
-    console.log('Initialized exercises:', initializedExercises);
+
     setExercises(initializedExercises);
     setIsLoading(false);
+
+    // Load saved equipment photos from localStorage
+    try {
+      const savedPhotos = localStorage.getItem('exercise-photos');
+      if (savedPhotos) {
+        setExercisePhotos(JSON.parse(savedPhotos));
+      }
+    } catch {}
   }, [workoutType]);
 
   // Timer effect
@@ -194,7 +228,7 @@ const WorkoutScreen: React.FC = () => {
       timerRef.current = window.setInterval(() => {
         setTimer(prevTimer => {
           if (prevTimer <= 0) {
-            setIsTimerActive(false); // Stop timer at 0
+            setIsTimerActive(false);
             return 0;
           }
           return prevTimer - 1;
@@ -211,6 +245,32 @@ const WorkoutScreen: React.FC = () => {
     };
   }, [isTimerActive]);
 
+  // Auto-end workout after 60 minutes of inactivity
+  useEffect(() => {
+    autoEndTimerRef.current = window.setInterval(() => {
+      if (workoutFinishedRef.current) return;
+
+      const elapsed = Date.now() - lastInteractionRef.current;
+
+      // Show warning at 55 minutes
+      if (elapsed >= AUTO_END_TIMEOUT_MS - 5 * 60 * 1000 && elapsed < AUTO_END_TIMEOUT_MS) {
+        setAutoEndWarning(true);
+      }
+
+      // Auto-end at 60 minutes
+      if (elapsed >= AUTO_END_TIMEOUT_MS) {
+        console.log('Auto-ending workout due to inactivity');
+        handleFinishWorkout(true);
+      }
+    }, 30000); // Check every 30 seconds
+
+    return () => {
+      if (autoEndTimerRef.current) {
+        clearInterval(autoEndTimerRef.current);
+      }
+    };
+  }, [user, exercises, date, workoutType]);
+
   // Helper to format timer
   const formatTime = (seconds: number): string => {
     const mins = Math.floor(seconds / 60);
@@ -222,15 +282,25 @@ const WorkoutScreen: React.FC = () => {
     navigate('/dashboard');
   };
 
-  // Handle finish workout
-  const handleFinishWorkout = async () => {
+  // Handle finish workout - with ghost prevention guards
+  const handleFinishWorkout = async (isAutoEnd = false) => {
+    // Guard: prevent double-submission
+    if (workoutFinishedRef.current || isSaving) {
+      console.warn('Workout already finished or save in progress, ignoring duplicate call');
+      return;
+    }
+
     if (!user) {
       console.error('No user logged in');
       return;
     }
 
+    // Lock immediately to prevent any concurrent saves
+    workoutFinishedRef.current = true;
+    setIsSaving(true);
+
     const dateStr = date || new Date().toISOString().split('T')[0];
-    
+
     try {
       // Prepare workout data for database
       const workoutData = {
@@ -239,6 +309,7 @@ const WorkoutScreen: React.FC = () => {
         templateId: 'ppl-default',
         completed: true,
         completedAt: serverTimestamp(),
+        autoEnded: isAutoEnd,
         exercises: exercises.map(exercise => ({
           name: exercise.name,
           sets: exercise.sets.map(set => ({
@@ -255,19 +326,31 @@ const WorkoutScreen: React.FC = () => {
         workoutData
       );
 
-      console.log('Workout saved successfully');
-      
+      // Clean up all local state to prevent ghost entries
+      localStorage.removeItem('workout-timer');
+      localStorage.removeItem('active-workout-session');
+
+      // Stop all timers
+      if (timerRef.current) clearInterval(timerRef.current);
+      if (autoEndTimerRef.current) clearInterval(autoEndTimerRef.current);
+
+      console.log('Workout saved successfully' + (isAutoEnd ? ' (auto-ended)' : ''));
+
       // Navigate to success screen
-      navigate(`/workout-success?date=${dateStr}&type=${workoutType}`);
+      navigate(`/workout-success?date=${dateStr}&type=${workoutType}${isAutoEnd ? '&autoEnded=true' : ''}`, { replace: true });
     } catch (error) {
       console.error('Error saving workout:', error);
+      // Unlock so user can retry
+      workoutFinishedRef.current = false;
+      setIsSaving(false);
       alert('Failed to save workout. Please try again.');
     }
   };
 
   // Handle reps change for a set
   const handleRepsChange = (setId: string, change: number) => {
-    setExercises(prevExercises => 
+    recordInteraction();
+    setExercises(prevExercises =>
       prevExercises.map(ex => {
         if (ex.id === currentExerciseId) {
           return {
@@ -290,15 +373,16 @@ const WorkoutScreen: React.FC = () => {
 
   // Handle weight change for a set
   const handleWeightChange = (setId: string, newWeight: number) => {
-    setExercises(prevExercises => 
+    recordInteraction();
+    setExercises(prevExercises =>
       prevExercises.map(ex => {
         if (ex.id === currentExerciseId) {
           const exerciseData = ex.exerciseData;
           const clampedWeight = Math.max(
-            exerciseData.weight.min, 
+            exerciseData.weight.min,
             Math.min(exerciseData.weight.max, newWeight)
           );
-          
+
           return {
             ...ex,
             sets: ex.sets.map(set => {
@@ -319,21 +403,22 @@ const WorkoutScreen: React.FC = () => {
 
   // Add a new set
   const addSet = () => {
-    setExercises(prevExercises => 
+    recordInteraction();
+    setExercises(prevExercises =>
       prevExercises.map(ex => {
         if (ex.id === currentExerciseId) {
           const lastSet = ex.sets[ex.sets.length - 1];
           const newSetId = `${ex.id}-${ex.sets.length + 1}`;
-          
+
           return {
             ...ex,
             sets: [
               ...ex.sets,
-              { 
-                id: newSetId, 
-                reps: lastSet.reps, 
-                weight: lastSet.weight, 
-                completed: false 
+              {
+                id: newSetId,
+                reps: lastSet.reps,
+                weight: lastSet.weight,
+                completed: false
               }
             ]
           };
@@ -341,14 +426,111 @@ const WorkoutScreen: React.FC = () => {
         return ex;
       })
     );
-    
+
     // Reset timer when adding a set
     setTimer(REST_PERIOD);
     setIsTimerActive(true);
   };
 
+  // Add a new ad-hoc exercise during active workout
+  const handleAddExercise = (exerciseData: ExerciseData) => {
+    recordInteraction();
+    const newId = (exercises.length + 1).toString();
+    const newExercise: Exercise = {
+      id: newId,
+      name: exerciseData.name,
+      exerciseData,
+      isAdHoc: true,
+      sets: [{
+        id: `${newId}-1`,
+        reps: parseInt(exerciseData.reps.split('-')[0]),
+        weight: exerciseData.weight.min,
+        completed: false
+      }]
+    };
+
+    setExercises(prev => [...prev, newExercise]);
+    setCurrentExerciseId(newId);
+    setShowAddExercise(false);
+    setExerciseSearchQuery('');
+
+    // Prompt user to save to template
+    setShowSaveToTemplatePrompt(exerciseData.name);
+  };
+
+  // Save ad-hoc exercise to the workout template
+  const handleSaveToTemplate = async (exerciseName: string) => {
+    if (!user) return;
+
+    try {
+      const templateRef = doc(db, 'users', user.uid, 'customTemplates', 'ppl-default');
+      const templateSnap = await getDoc(templateRef);
+
+      const workoutKey = workoutType; // 'Push', 'Pull', or 'Legs'
+      let customExercises: string[] = [];
+
+      if (templateSnap.exists()) {
+        const data = templateSnap.data();
+        customExercises = data.workouts?.[workoutKey] || [];
+      }
+
+      if (!customExercises.includes(exerciseName)) {
+        customExercises.push(exerciseName);
+        await setDoc(templateRef, {
+          workouts: { [workoutKey]: customExercises }
+        }, { merge: true });
+        console.log(`Saved "${exerciseName}" to ${workoutKey} template`);
+      }
+    } catch (error) {
+      console.error('Error saving exercise to template:', error);
+    }
+
+    setShowSaveToTemplatePrompt(null);
+  };
+
+  // Equipment photo handling
+  const handlePhotoCapture = (exerciseName: string) => {
+    setShowPhotoModal(exerciseName);
+    setTimeout(() => fileInputRef.current?.click(), 100);
+  };
+
+  const handlePhotoSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !showPhotoModal) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const dataUrl = event.target?.result as string;
+      setExercisePhotos(prev => {
+        const updated = { ...prev, [showPhotoModal!]: dataUrl };
+        localStorage.setItem('exercise-photos', JSON.stringify(updated));
+        return updated;
+      });
+      setShowPhotoModal(null);
+    };
+    reader.readAsDataURL(file);
+    // Reset file input
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  // Get all available exercises for the add-exercise search
+  const getAvailableExercises = (): ExerciseData[] => {
+    const allExercises: ExerciseData[] = [];
+    Object.values(PPL_EXERCISES).forEach(exerciseList => {
+      exerciseList.forEach(ex => {
+        if (!exercises.find(e => e.name === ex.name) && !allExercises.find(a => a.name === ex.name)) {
+          allExercises.push(ex);
+        }
+      });
+    });
+    return allExercises.filter(ex =>
+      ex.name.toLowerCase().includes(exerciseSearchQuery.toLowerCase())
+    );
+  };
+
   // Change current exercise
   const changeExercise = (exerciseId: string) => {
+    recordInteraction();
     setCurrentExerciseId(exerciseId);
   };
 
@@ -368,7 +550,25 @@ const WorkoutScreen: React.FC = () => {
     <>
       <style>{figmaStyles}</style>
       <ScreenLayout>
-          
+
+          {/* Auto-end warning banner */}
+          {autoEndWarning && (
+            <div className="absolute top-0 left-0 right-0 z-50 px-4 pt-2">
+              <div className="rounded-2xl bg-amber-500/90 backdrop-blur-sm px-4 py-3 flex items-center gap-3 shadow-lg">
+                <Clock size={20} className="text-white flex-shrink-0" />
+                <p className="text-white text-sm font-medium flex-1">
+                  No activity detected. Workout will auto-save in 5 minutes.
+                </p>
+                <button
+                  onClick={recordInteraction}
+                  className="text-white/90 text-xs font-bold bg-white/20 px-3 py-1 rounded-full"
+                >
+                  I'm here
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 1. Header with back button and timer */}
           <header className="flex-shrink-0 grid grid-cols-12 px-6 pt-6 pb-4 items-center z-10">
             <div className="col-span-4">
@@ -380,11 +580,11 @@ const WorkoutScreen: React.FC = () => {
                 <ChevronLeft size={24} color="white" />
         </button>
             </div>
-            
+
             {/* Timer Component */}
             <div className="col-span-4 col-start-9 flex justify-end">
               <div className="relative">
-                <div 
+                <div
                   className="w-[92px] h-[92px] rounded-full bg-[radial-gradient(60%_60%_at_30%_25%,#FFB86C,transparent),radial-gradient(70%_70%_at_70%_80%,#FF7CA4,transparent)] shadow-[0_8px_24px_rgba(0,0,0,.35)] ring-1 ring-white/12 flex items-center justify-center"
                 >
                   <div className="absolute inset-2 rounded-full bg-white/5 backdrop-blur-[2px] flex items-center justify-center">
@@ -399,13 +599,31 @@ const WorkoutScreen: React.FC = () => {
 
           {/* 2. Main Content Area - Scrollable */}
           <main className="flex-1 px-6 pb-[320px] overflow-y-auto">
-      {/* Exercise Title */}
+      {/* Exercise Title with Photo Button */}
             <div className="text-center mb-4">
-              <h1 
+              <h1
                 className="text-[18px] leading-tight font-extrabold tracking-[-0.2px] text-white"
               >
           {currentExercise.name}
         </h1>
+              {/* Equipment photo thumbnail */}
+              {exercisePhotos[currentExercise.name] && (
+                <div className="mt-2 flex justify-center">
+                  <img
+                    src={exercisePhotos[currentExercise.name]}
+                    alt={`${currentExercise.name} setup`}
+                    className="w-16 h-16 rounded-xl object-cover ring-2 ring-white/20 cursor-pointer"
+                    onClick={() => setShowPhotoModal(currentExercise.name)}
+                  />
+                </div>
+              )}
+              <button
+                onClick={() => handlePhotoCapture(currentExercise.name)}
+                className="mt-2 inline-flex items-center gap-1 text-white/50 text-[11px] hover:text-white/80 transition-colors"
+              >
+                <Camera size={12} />
+                {exercisePhotos[currentExercise.name] ? 'Update photo' : 'Add setup photo'}
+              </button>
             </div>
 
             {/* Sets Section */}
@@ -418,25 +636,25 @@ const WorkoutScreen: React.FC = () => {
                       Set {index + 1}
                     </span>
                   </div>
-                  
+
                   {/* Reps and Weight Row */}
                   <div className="flex items-center gap-3">
                     {/* Reps Control */}
                     <div className="h-12 px-3 rounded-xl bg-white/8 ring-1 ring-white/8 flex items-center gap-3">
-                      <button 
+                      <button
                         onClick={() => handleRepsChange(set.id, -1)}
                         className="text-white/90 text-lg w-6 h-6 flex items-center justify-center"
                         aria-label="Decrease reps"
                       >
                         −
                       </button>
-                      
+
                       <div className="flex items-baseline gap-1 min-w-[48px] justify-center">
                         <span className="text-white font-semibold text-base">{set.reps}</span>
                         <span className="text-white/60 text-xs">reps</span>
                       </div>
-                      
-                      <button 
+
+                      <button
                         onClick={() => handleRepsChange(set.id, 1)}
                         className="text-white/90 text-lg w-6 h-6 flex items-center justify-center"
                         aria-label="Increase reps"
@@ -456,14 +674,13 @@ const WorkoutScreen: React.FC = () => {
                   <div className="mt-3 px-0.5">
               <input
                 type="range"
-                      min={currentExercise.exerciseData.weight.min} 
-                      max={currentExercise.exerciseData.weight.max} 
+                      min={currentExercise.exerciseData.weight.min}
+                      max={currentExercise.exerciseData.weight.max}
                       step={currentExercise.exerciseData.weight.increment}
                       value={set.weight}
                       onChange={(e) => handleWeightChange(set.id, parseFloat(e.target.value))}
                       className="w-full h-5 appearance-none bg-white/10 rounded-full focus:outline-none focus:ring-2 focus:ring-[#FFB86C]"
                 style={{
-                        // Custom properties for slider styling
                         ['--track-height' as any]: '5px',
                         ['--thumb-size' as any]: '20px',
                       }}
@@ -482,8 +699,8 @@ const WorkoutScreen: React.FC = () => {
       </div>
 
             {/* Add Set Button */}
-            <div className="flex justify-center mt-4">
-        <button 
+            <div className="flex justify-center gap-3 mt-4">
+        <button
           onClick={addSet}
                 className="flex items-center justify-center px-4 py-2 rounded-full bg-white text-[var(--color-primary)] font-medium transition-all hover:scale-105 hover:translate-y-[-2px] shadow-[0_4px_10px_rgba(0,0,0,0.25)]"
                 aria-label="Add set"
@@ -491,17 +708,30 @@ const WorkoutScreen: React.FC = () => {
                 <Plus size={16} className="mr-4" />
                 <span>Add Set</span>
         </button>
+              <button
+                onClick={() => { recordInteraction(); setShowAddExercise(true); }}
+                className="flex items-center justify-center px-4 py-2 rounded-full bg-white/15 text-white font-medium transition-all hover:scale-105 hover:bg-white/25 ring-1 ring-white/20"
+                aria-label="Add exercise"
+              >
+                <Plus size={16} className="mr-2" />
+                <span>Add Exercise</span>
+              </button>
       </div>
 
             {/* Finish Workout Button */}
             <div className="flex justify-center mt-6">
         <button
-          onClick={handleFinishWorkout}
-                className="flex items-center justify-center gap-2 px-8 py-3 rounded-full bg-gradient-to-r from-[#E8D5FF] to-[#D4C5F9] text-[#2B2440] font-bold text-base transition-all hover:scale-105 hover:shadow-[0_8px_24px_rgba(232,213,255,0.4)] shadow-[0_6px_16px_rgba(0,0,0,0.25)]"
+                onClick={() => handleFinishWorkout(false)}
+                disabled={isSaving}
+                className={`flex items-center justify-center gap-2 px-8 py-3 rounded-full font-bold text-base transition-all shadow-[0_6px_16px_rgba(0,0,0,0.25)] ${
+                  isSaving
+                    ? 'bg-gray-400 text-gray-600 cursor-not-allowed'
+                    : 'bg-gradient-to-r from-[#E8D5FF] to-[#D4C5F9] text-[#2B2440] hover:scale-105 hover:shadow-[0_8px_24px_rgba(232,213,255,0.4)]'
+                }`}
                 aria-label="Finish workout"
         >
                 <CheckCircle size={20} className="flex-shrink-0" />
-                <span>Finish Workout</span>
+                <span>{isSaving ? 'Saving...' : 'Finish Workout'}</span>
         </button>
       </div>
           </main>
@@ -524,21 +754,31 @@ const WorkoutScreen: React.FC = () => {
                       onClick={() => changeExercise(exercise.id)}
                       className={`
                         h-[52px] flex items-center justify-between px-4 cursor-pointer transition-all
-                        ${exercise.id === currentExerciseId 
-                          ? 'rounded-2xl bg-[linear-gradient(90deg,#FF7CA4_0%,#FFB86C_100%)] text-[#1C1B2A] font-semibold shadow-[0_8px_18px_rgba(0,0,0,.18)]' 
+                        ${exercise.id === currentExerciseId
+                          ? 'rounded-2xl bg-[linear-gradient(90deg,#FF7CA4_0%,#FFB86C_100%)] text-[#1C1B2A] font-semibold shadow-[0_8px_18px_rgba(0,0,0,.18)]'
                           : 'rounded-xl bg-[#F4F5F7] text-[#1F2937] shadow-[inset_0_1px_0_rgba(255,255,255,.6)]'
                         }
                       `}
                     >
-                      <span className="text-[14px]">{exercise.name}</span>
+                      <div className="flex items-center gap-2">
+                        {exercisePhotos[exercise.name] && (
+                          <img src={exercisePhotos[exercise.name]} alt="" className="w-7 h-7 rounded-lg object-cover" />
+                        )}
+                        <span className="text-[14px]">{exercise.name}</span>
+                        {exercise.isAdHoc && (
+                          <span className={`text-[9px] px-1.5 py-0.5 rounded-full ${
+                            exercise.id === currentExerciseId ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-600'
+                          }`}>NEW</span>
+                        )}
+                      </div>
                       <div className={`w-6 h-6 rounded-full flex items-center justify-center ${
-                        exercise.id === currentExerciseId 
-                          ? 'bg-white/20' 
+                        exercise.id === currentExerciseId
+                          ? 'bg-white/20'
                           : 'bg-white/50'
                       }`}>
                         <div className={`w-2.5 h-2.5 rounded-full ${
-                          exercise.id === currentExerciseId 
-                            ? 'bg-[#FFC34D]' 
+                          exercise.id === currentExerciseId
+                            ? 'bg-[#FFC34D]'
                             : 'bg-[#D1D5DB]'
                         }`}></div>
                       </div>
@@ -551,8 +791,8 @@ const WorkoutScreen: React.FC = () => {
 
           {/* 4. Pause Button */}
           <div className="absolute left-1/2 -translate-x-1/2 bottom-[251px] z-30">
-            <button 
-              onClick={() => setIsTimerActive(!isTimerActive)}
+            <button
+              onClick={() => { recordInteraction(); setIsTimerActive(!isTimerActive); }}
               className="w-[72px] h-[72px] rounded-full bg-[#F4F0B0] flex items-center justify-center shadow-[0_12px_24px_rgba(0,0,0,0.25)] transition-transform hover:scale-105"
               aria-label={isTimerActive ? "Pause workout" : "Resume workout"}
             >
@@ -565,7 +805,113 @@ const WorkoutScreen: React.FC = () => {
                 <Play size={24} color="black" />
               )}
             </button>
-                  </div>
+          </div>
+
+          {/* Hidden file input for equipment photos */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={handlePhotoSelected}
+          />
+
+          {/* Add Exercise Modal */}
+          {showAddExercise && (
+            <div className="fixed inset-0 z-50 flex items-end justify-center">
+              <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setShowAddExercise(false)} />
+              <div className="relative w-full max-w-[390px] bg-[#2B2440] rounded-t-3xl p-6 max-h-[70vh] flex flex-col">
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="text-white text-lg font-bold">Add Exercise</h3>
+                  <button onClick={() => setShowAddExercise(false)} className="text-white/60 hover:text-white">
+                    <X size={20} />
+                  </button>
+                </div>
+                <div className="relative mb-4">
+                  <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/40" />
+                  <input
+                    type="text"
+                    value={exerciseSearchQuery}
+                    onChange={(e) => setExerciseSearchQuery(e.target.value)}
+                    placeholder="Search exercises..."
+                    className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-white/10 text-white text-sm placeholder-white/40 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                  />
+                </div>
+                <div className="flex-1 overflow-y-auto space-y-2">
+                  {getAvailableExercises().map(ex => (
+                    <button
+                      key={ex.name}
+                      onClick={() => handleAddExercise(ex)}
+                      className="w-full text-left px-4 py-3 rounded-xl bg-white/8 hover:bg-white/15 transition-colors"
+                    >
+                      <p className="text-white text-sm font-medium">{ex.name}</p>
+                      <p className="text-white/50 text-xs mt-0.5">{ex.category} · {ex.reps} reps · {ex.muscleGroups.join(', ')}</p>
+                    </button>
+                  ))}
+                  {getAvailableExercises().length === 0 && (
+                    <p className="text-white/50 text-sm text-center py-8">No matching exercises found</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Save to Template Prompt */}
+          {showSaveToTemplatePrompt && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+              <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setShowSaveToTemplatePrompt(null)} />
+              <div className="relative bg-[#2B2440] rounded-3xl p-6 max-w-sm w-full border border-white/20">
+                <h3 className="text-white text-lg font-bold mb-2">Save to Template?</h3>
+                <p className="text-white/70 text-sm mb-5">
+                  Add "{showSaveToTemplatePrompt}" to your {workoutType} routine so it appears automatically next time?
+                </p>
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => setShowSaveToTemplatePrompt(null)}
+                    className="flex-1 px-4 py-2.5 rounded-xl bg-white/10 text-white font-semibold hover:bg-white/20 transition-colors"
+                  >
+                    Just This Time
+                  </button>
+                  <button
+                    onClick={() => handleSaveToTemplate(showSaveToTemplatePrompt)}
+                    className="flex-1 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#E8D5FF] to-[#D4C5F9] text-[#2B2440] font-semibold hover:shadow-lg transition-all"
+                  >
+                    Save to Template
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Equipment Photo Viewer Modal */}
+          {showPhotoModal && exercisePhotos[showPhotoModal] && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+              <div className="absolute inset-0 bg-black/80" onClick={() => setShowPhotoModal(null)} />
+              <div className="relative max-w-sm w-full">
+                <img
+                  src={exercisePhotos[showPhotoModal]}
+                  alt={`${showPhotoModal} setup`}
+                  className="w-full rounded-2xl shadow-2xl"
+                />
+                <div className="absolute top-3 right-3 flex gap-2">
+                  <button
+                    onClick={() => handlePhotoCapture(showPhotoModal)}
+                    className="w-10 h-10 rounded-full bg-white/20 backdrop-blur flex items-center justify-center text-white"
+                  >
+                    <Camera size={18} />
+                  </button>
+                  <button
+                    onClick={() => setShowPhotoModal(null)}
+                    className="w-10 h-10 rounded-full bg-white/20 backdrop-blur flex items-center justify-center text-white"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+                <p className="text-white/80 text-center mt-3 text-sm font-medium">{showPhotoModal}</p>
+              </div>
+            </div>
+          )}
       </ScreenLayout>
     </>
   );

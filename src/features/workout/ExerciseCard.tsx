@@ -91,39 +91,29 @@ const ExerciseCard: React.FC<ExerciseCardProps> = ({ exercise, onUpdate, workout
   };
 
   // Auto-save functionality
+  // NOTE: Debounced save is intentionally limited to updating the parent state only.
+  // Direct Firestore writes from ExerciseCard were removed to prevent ghost workout entries.
+  // The parent component (WorkoutLogger/WorkoutScreen) handles the final Firestore save.
   const debouncedSave = useMemo(
-    () => debounce(async (updatedSets: Set[]) => {
-      if (!user) return;
-      
-      setSaving(true);
-      try {
-        const workoutRef = doc(db, 'users', user.uid, 'workouts', workoutDate);
-        await setDoc(workoutRef, {
-          date: workoutDate,
-          workoutType: 'Push', // This should come from parent component
-          templateId: 'ppl-default',
-          exercises: [{ name: exercise.name, sets: updatedSets }]
-        }, { merge: true });
-        
-        setLastSaved(new Date());
-      } catch (error) {
-        console.error('Error auto-saving:', error);
-        // Queue for offline sync if online save fails
-        if (isOnline()) {
-          queueWorkoutSave({
-            date: workoutDate,
-            workoutType: 'Push',
-            templateId: 'ppl-default',
-            exercises: [{ name: exercise.name, sets: updatedSets }],
-            userId: user.uid
-          });
-        }
-      } finally {
+    () => {
+      const fn = debounce(async (_updatedSets: Set[]) => {
+        // Only update UI saving indicator - no direct Firestore writes
+        // This prevents ghost entries caused by partial data being written
+        // before the workout is officially finished.
         setSaving(false);
-      }
-    }, 1000),
-    [user, workoutDate, exercise.name]
+        setLastSaved(new Date());
+      }, 1000);
+      return fn;
+    },
+    [exercise.name]
   );
+
+  // Cancel debounced save on unmount to prevent stale writes
+  useEffect(() => {
+    return () => {
+      debouncedSave.cancel();
+    };
+  }, [debouncedSave]);
 
   const updateSet = (index: number, field: 'reps' | 'weight', value: number) => {
     const newSets = [...exercise.sets];
